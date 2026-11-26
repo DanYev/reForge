@@ -48,7 +48,13 @@ class MmSystem(MDSystem):
         """Extension for OpenMM system"""
         super().prepare_files(*args, **kwargs)
 
-    def clean_pdb(self, pdb_file, add_missing_atoms=False, add_hydrogens=False, pH=7.0, **kwargs):
+    def clean_pdb(self, pdb_file, 
+            remove_heterogens=False,
+            add_missing_residues=False,
+            replace_nonstandard_residues=True,
+            add_missing_atoms=False, 
+            add_hydrogens=False, 
+            pH=7.0, **kwargs):
         """Clean the starting PDB file using PDBfixer by OpenMM.
 
         Parameters
@@ -67,12 +73,16 @@ class MmSystem(MDSystem):
         logger.info("Cleaning the PDB")
         logger.info(f"Processing {pdb_file}")
         pdb = PDBFixer(filename=str(pdb_file))
-        logger.info("Removing heterogens and checking for missing residues...")
+        logger.info("Removing heterogens...")
         pdb.removeHeterogens(False)
-        pdb.findMissingResidues()
-        logger.info("Replacing non-standard residues...")
-        pdb.findNonstandardResidues()
-        pdb.replaceNonstandardResidues()
+        pdb.missingResidues = []
+        if add_missing_residues:
+            logger.info("Looking for missing residues...")
+            pdb.findMissingResidues()
+        if replace_nonstandard_residues:
+            logger.info("Replacing non-standard residues...")
+            pdb.findNonstandardResidues()
+            pdb.replaceNonstandardResidues()
         if add_missing_atoms:
             logger.info("Adding missing atoms...")
             pdb.findMissingAtoms()
