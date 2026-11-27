@@ -49,7 +49,7 @@ class MmSystem(MDSystem):
         super().prepare_files(*args, **kwargs)
 
     def clean_pdb(self, pdb_file, 
-            remove_heterogens=False,
+            remove_heterogens=True,
             add_missing_residues=False,
             replace_nonstandard_residues=True,
             add_missing_atoms=False, 
@@ -73,8 +73,9 @@ class MmSystem(MDSystem):
         logger.info("Cleaning the PDB")
         logger.info(f"Processing {pdb_file}")
         pdb = PDBFixer(filename=str(pdb_file))
-        logger.info("Removing heterogens...")
-        pdb.removeHeterogens(False)
+        if remove_heterogens:
+            logger.info("Removing heterogens...")
+            pdb.removeHeterogens(False)
         pdb.missingResidues = []
         if add_missing_residues:
             logger.info("Looking for missing residues...")
