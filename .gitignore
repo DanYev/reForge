@@ -6,7 +6,8 @@ examples/
 *.egg-info/
 *.log
 *.so
-reforge/**/*.pdb
+*.pdb
+!workflows/structures/**/*.pdb
 
 # Documentation outputs
 docs/examples/__pychache__/
@@ -16,7 +17,9 @@ docs/source/auto_examples/
 docs/source/sg_execution_times.rst
 
 # Test files and directories
-tests/
+tests/*
+!tests/*.py
+!tests/*.pdb
 
 # Workflow outputs
 workflows/systems/
