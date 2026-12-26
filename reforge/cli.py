@@ -176,7 +176,37 @@ def dojob(submit, *args, **kwargs):
         run('bash', *args)
 
 
-def gmx(command, gmx_callable="gmx_mpi", **kwargs):
+def resolve_gmx_callable(gmx_callable=None):
+    """Resolve the GROMACS executable to use.
+
+    Parameters
+    ----------
+    gmx_callable : str, optional
+        Preferred GROMACS executable name or path. When None, checks the
+        ``GMX_EXECUTABLE`` environment variable, then prefers ``gmx_mpi`` and
+        falls back to ``gmx`` if available on ``PATH``.
+
+    Returns
+    -------
+    str
+        Resolved GROMACS executable name or path.
+    """
+    if gmx_callable is None:
+        env_gmx = os.environ.get("GMX_EXECUTABLE")
+        if env_gmx:
+            return env_gmx
+        for candidate in ("gmx_mpi", "gmx"):
+            if shutil.which(candidate):
+                return candidate
+        return "gmx_mpi"
+    if shutil.which(gmx_callable) is None:
+        for candidate in ("gmx_mpi", "gmx"):
+            if candidate != gmx_callable and shutil.which(candidate):
+                return candidate
+    return gmx_callable
+
+
+def gmx(command, gmx_callable=None, **kwargs):
     """Execute a GROMACS command.
 
     Parameters
@@ -184,7 +214,8 @@ def gmx(command, gmx_callable="gmx_mpi", **kwargs):
     command : str
         The GROMACS command to execute (e.g., 'editconf', 'solvate').
     gmx_callable : str, optional
-        The GROMACS executable to use (default is 'gmx_mpi').
+        The GROMACS executable to use. Defaults to auto-detecting ``gmx_mpi``
+        or ``gmx`` (or ``GMX_EXECUTABLE`` if set).
     **kwargs : dict
         Additional options for the command. Special keys:
           - clinput (str, optional): Input to be passed to the command's standard input.
@@ -202,7 +233,8 @@ def gmx(command, gmx_callable="gmx_mpi", **kwargs):
     """
     clinput = kwargs.pop("clinput", None)
     cltext = kwargs.pop("cltext", True)
-    command = gmx_callable + " " + command + " " + kwargs_to_str(**kwargs)
+    executable = resolve_gmx_callable(gmx_callable)
+    command = executable + " " + command + " " + kwargs_to_str(**kwargs)
     try:
         sp.run(command.split(), input=clinput, text=cltext, check=True)
     except sp.CalledProcessError as e:
