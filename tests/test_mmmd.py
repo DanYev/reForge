@@ -186,6 +186,7 @@ def test_mmreporter_extend_and_convert(tmp_path, ext):
     assert out_trj.exists()
 
     u = mda.Universe(str(out_top), str(out_trj))
+    assert u.atoms is not None
     assert u.atoms.n_atoms == 3
     assert len(u.trajectory) == 12
 
@@ -249,6 +250,7 @@ def test_mmreporter_abrupt_kill_extend_and_convert(tmp_path):
         text=True,
         env=env,
     )
+    assert proc.stdout is not None and proc.stderr is not None
     ready_line = proc.stdout.readline().strip()
     assert ready_line == "READY_FOR_KILL", f"Worker failed: {proc.stderr.read()}"
     proc.send_signal(signal.SIGKILL)

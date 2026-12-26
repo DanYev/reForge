@@ -64,7 +64,7 @@ def setup_aa(sysdir, sysname):
     logger.info("Generating topology...")
     system = forcefield.createSystem(
         model.topology,
-        nonbondedMethod=app.PME,
+        nonbondedMethod=app.PME,  # type: ignore[arg-type]
         nonbondedCutoff=1.0 * unit.nanometer,
         constraints=app.HBonds,
         removeCMMotion=False,     # important for strict NVE

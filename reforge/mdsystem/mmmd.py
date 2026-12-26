@@ -22,17 +22,16 @@ import logging
 import os
 from pathlib import Path
 import sys
-import shutil
+from typing import Any, Optional
 import numpy as np
 import MDAnalysis as mda
+from MDAnalysis.coordinates.memory import MemoryReader
 from MDAnalysis.lib.util import get_ext
 from MDAnalysis.lib.mdamath import triclinic_box
-from MDAnalysis.transformations import fit_rot_trans, unwrap, center_in_box, wrap, nojump
 import openmm as mm
 from openmm import app, unit
 from pdbfixer.pdbfixer import PDBFixer
-from reforge import cli, io
-from reforge.utils import cd, clean_dir, timeit, memprofit
+from reforge.utils import timeit, memprofit
 from reforge.mdsystem.mdsystem import MDSystem, MDRun
 
 logger = logging.getLogger(__name__)
@@ -77,7 +76,7 @@ class MmSystem(MDSystem):
         if remove_heterogens:
             logger.info("Removing heterogens...")
             pdb.removeHeterogens(False)
-        pdb.missingResidues = []
+        pdb.missingResidues = {}
         if add_missing_residues:
             logger.info("Looking for missing residues...")
             pdb.findMissingResidues()
@@ -136,6 +135,11 @@ class MmRun(MDRun):
         xml_reporter = app.CheckpointReporter(xml_file, nchk, writeState=True)
         reporters = [xml_reporter, log_reporter, stderr_reporter]
         return reporters
+
+    def save_state(self, simulation, prefix):
+        """Save OpenMM simulation state XML to ``<rundir>/<prefix>.xml``."""
+        out_xml = self.rundir / f"{prefix}.xml"
+        simulation.saveState(str(out_xml))
 
     @memprofit(level=logging.INFO)
     @timeit(level=logging.INFO, unit='auto')
@@ -229,7 +233,7 @@ class MmRun(MDRun):
  
     @memprofit(level=logging.INFO)
     @timeit(level=logging.INFO, unit='auto')
-    def extend(self, simulation, curr_prefix, next_prefix, until_time=1000, nsteps=None, **kwargs):
+    def extend(self, simulation, curr_prefix, next_prefix, until_time: Any = 1000, nsteps=None, **kwargs):
         """Extend production MD simulation"""
         logger.info("Extending run...")
         in_xml = os.path.join(self.rundir, f"{curr_prefix}.xml")
@@ -266,8 +270,8 @@ class MmReporter(object):
         file,
         reportInterval,
         enforcePeriodicBox=None,
-        selection: str = None,
-        writer_kwargs: dict = None,
+        selection: Optional[str] = None,
+        writer_kwargs: Optional[dict[str, Any]] = None,
         flush: bool = True,
     ):
         """Create an MmReporter.
@@ -310,13 +314,15 @@ class MmReporter(object):
         """Flush writer buffers, including C stdio buffers used by XDR writers."""
         if self._mdaWriter is None:
             return
-        if hasattr(self._mdaWriter, "flush"):
-            self._mdaWriter.flush()
+        flush_fn = getattr(self._mdaWriter, "flush", None)
+        if callable(flush_fn):
+            flush_fn()
             return
         # Some MDAnalysis writers expose a Python file handle via _file.
         file_handle = getattr(self._mdaWriter, "_file", None)
-        if file_handle is not None and hasattr(file_handle, "flush"):
-            file_handle.flush()
+        handle_flush = getattr(file_handle, "flush", None)
+        if callable(handle_flush):
+            handle_flush()
             return
         # MDAnalysis TRRWriter/XTCWriter wrap C libmdaxdr (libc FILE*),
         # which does not expose a Python flush() method.
@@ -384,7 +390,7 @@ class MmReporter(object):
                 simulation.topology,
                 coords,
                 topology_format="OPENMMTOPOLOGY",
-                format=mda.coordinates.memory.MemoryReader,
+                format=MemoryReader,
                 velocities=vels,
                 dt=dt,
             )
@@ -392,22 +398,27 @@ class MmReporter(object):
                 self._atomGroup = self._mdaUniverse.select_atoms(self._selection)
             else:
                 self._atomGroup = self._mdaUniverse.atoms
+            assert self._atomGroup is not None
             self._mdaWriter = mda.Writer(
                 self._filename,
                 n_atoms=len(self._atomGroup),
                 **self._writer_kwargs,
             )
 
+        atoms = self._mdaUniverse.atoms
+        assert atoms is not None
+        assert self._mdaWriter is not None
+
         # Update positions (OpenMM nm -> MDAnalysis Angstroms)
         positions = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
-        self._mdaUniverse.atoms.positions = positions
+        atoms.positions = positions
 
         # Update velocities when writing formats that store them (nm/ps -> A/ps)
         if self._save_velocities:
             velocities = state.getVelocities(asNumpy=True).value_in_unit(
                 unit.angstrom / unit.picosecond
             )
-            self._mdaUniverse.atoms.velocities = velocities
+            atoms.velocities = velocities
 
         # Update box vectors for periodic systems (preserve valid obtuse triclinic angles)
         ts = self._mdaUniverse.trajectory.ts
@@ -592,7 +603,6 @@ def _trjconv_selection(input_traj, input_top, output_traj, output_top, selection
 def _trjconv_fit(input_traj, input_top, output_traj, ref_top=None, selection='name CA', transform_vels=False):
     logger.info("Loading the universe...")
     u = mda.Universe(input_top, input_traj)
-    protein = u.select_atoms('protein')
     ag = u.select_atoms(selection)
     if not ref_top:
         ref_top = input_top
@@ -722,8 +732,9 @@ def get_platform_info(platform=None):
             # Some platforms expose names that don't have defaults.
             continue
     # Optional extra: record CUDA runtime version when available.
-    if info['platform'] == 'CUDA' and hasattr(mm.version, 'cuda'):
-        info['properties'].setdefault('cuda_version', mm.version.cuda)
+    cuda_version = getattr(mm.version, 'cuda', None)
+    if info['platform'] == 'CUDA' and cuda_version is not None:
+        info['properties'].setdefault('cuda_version', cuda_version)
     # Get OpenMM version
     info['openmm_version'] = mm.version.full_version
     # Log the information
