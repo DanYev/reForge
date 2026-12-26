@@ -39,6 +39,11 @@ import os
 import numpy as np
 from reforge.rfgmath import rcmath, rpymath
 
+try:
+    import cupy as cp
+except ImportError:
+    pass
+
 logger = logging.getLogger(__name__)
 
 
@@ -296,7 +301,7 @@ def group_group_dci(pert_mat, groups=None, asym=False):
 ## Elastic Network Model (ENM)
 ##############################################################
 
-def hessian(vecs, cutoff, spring_constant=1e3, dd=0):
+def hessian(vecs, cutoff, spring_constant=1e3, dd=0, dtype=np.float64):
     """Compute the Hessian matrix using an elastic network model.
 
     Parameters
@@ -315,7 +320,8 @@ def hessian(vecs, cutoff, spring_constant=1e3, dd=0):
     np.ndarray
         The computed Hessian matrix.
     """
-    return rcmath.hessian(vecs, cutoff, spring_constant, dd)
+    logger.info("Calculating Hessian with cutoff %.2f, spring constant %.2e, and dd %d", cutoff, spring_constant, dd)
+    return rcmath.hessian(vecs, cutoff, spring_constant, dd, dtype=dtype)
 
 
 def inverse_matrix(matrix, device="cpu_sparse", k_singular=6, n_modes=100, dtype=None, **kwargs):
@@ -344,6 +350,7 @@ def inverse_matrix(matrix, device="cpu_sparse", k_singular=6, n_modes=100, dtype
     np.ndarray or cp.ndarray
         The computed inverse matrix.
     """
+    logger.info("Computing inverse matrix using method '%s'", device)
     if dtype is None:
         dtype = matrix.dtype
 

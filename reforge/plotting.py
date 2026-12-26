@@ -1,7 +1,11 @@
+import logging
+
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from reforge import io
+
+logger = logging.getLogger(__name__)
 
 ##########################
 ## Plotting ##

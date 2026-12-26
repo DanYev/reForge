@@ -623,10 +623,10 @@ class MartiniMixin:
             temp_itp = self.root / "molecule_0.itp"
             final_itp = self.topdir / pdb_file.replace("pdb", "itp")
             temp_top = self.root / "protein.top"
+            mol_name = pdb_file[:-4]
             martini_tools.run_martinize_en(self.root, self.topdir, input_pdb, output_pdb, name=mol_name, **kwargs)
             with open(temp_itp, "r", encoding="utf-8") as f:
                 content = f.read()
-            mol_name = pdb_file[:-4]
             updated_content = content.replace("molecule_0", mol_name, 1)
             with open(final_itp, "w", encoding="utf-8") as f:
                 f.write(updated_content)
@@ -961,8 +961,7 @@ class MartiniMixin:
                     # Replace suffix and directory component as in the original string manipulation
                     gro_file_str = str(pdb_file).replace(".pdb", ".gro").replace("cgpdb", "gro")
                     gro_file = Path(gro_file_str)
-                    command = f"gmx_mpi editconf -f {pdb_file} -o {gro_file}"
-                    sp.run(command.split(), check=True)
+                    cli.gmx("editconf", f=pdb_file, o=gro_file)
             # Merge all .gro files.
             gro_files = sorted([p.name for p in self.grodir.iterdir()])
             total_count = 0
@@ -984,8 +983,7 @@ class MartiniMixin:
                             for line in lines:
                                 out_f.write(line)
                 out_f.write("10.00000   10.00000   10.00000\n")
-            command = f"gmx_mpi editconf -f {self.sysgro} -d {d} -bt {bt}  -o {self.sysgro}"
-            sp.run(command.split(), check=True)
+            cli.gmx("editconf", f=self.sysgro, d=d, bt=bt, o=self.sysgro)
 
 class MDRun(MDSystem):
     """Subclass of MDSystem for executing molecular dynamics (MD) simulations

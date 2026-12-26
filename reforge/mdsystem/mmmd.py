@@ -17,21 +17,21 @@ Usage:
 Author: DY
 """
 
+import ctypes
 import logging
 import os
 from pathlib import Path
 import sys
-import shutil
+from typing import Any, Optional
 import numpy as np
 import MDAnalysis as mda
+from MDAnalysis.coordinates.memory import MemoryReader
 from MDAnalysis.lib.util import get_ext
 from MDAnalysis.lib.mdamath import triclinic_box
-from MDAnalysis.transformations import fit_rot_trans, unwrap, center_in_box, wrap, nojump
 import openmm as mm
 from openmm import app, unit
 from pdbfixer.pdbfixer import PDBFixer
-from reforge import cli, io
-from reforge.utils import cd, clean_dir, timeit, memprofit
+from reforge.utils import timeit, memprofit
 from reforge.mdsystem.mdsystem import MDSystem, MDRun
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,13 @@ class MmSystem(MDSystem):
         """Extension for OpenMM system"""
         super().prepare_files(*args, **kwargs)
 
-    def clean_pdb(self, pdb_file, add_missing_atoms=False, add_hydrogens=False, pH=7.0, **kwargs):
+    def clean_pdb(self, pdb_file, 
+            remove_heterogens=True,
+            add_missing_residues=False,
+            replace_nonstandard_residues=True,
+            add_missing_atoms=False, 
+            add_hydrogens=False, 
+            pH=7.0, **kwargs):
         """Clean the starting PDB file using PDBfixer by OpenMM.
 
         Parameters
@@ -67,12 +73,17 @@ class MmSystem(MDSystem):
         logger.info("Cleaning the PDB")
         logger.info(f"Processing {pdb_file}")
         pdb = PDBFixer(filename=str(pdb_file))
-        logger.info("Removing heterogens and checking for missing residues...")
-        pdb.removeHeterogens(False)
-        pdb.findMissingResidues()
-        logger.info("Replacing non-standard residues...")
-        pdb.findNonstandardResidues()
-        pdb.replaceNonstandardResidues()
+        if remove_heterogens:
+            logger.info("Removing heterogens...")
+            pdb.removeHeterogens(False)
+        pdb.missingResidues = {}
+        if add_missing_residues:
+            logger.info("Looking for missing residues...")
+            pdb.findMissingResidues()
+        if replace_nonstandard_residues:
+            logger.info("Replacing non-standard residues...")
+            pdb.findNonstandardResidues()
+            pdb.replaceNonstandardResidues()
         if add_missing_atoms:
             logger.info("Adding missing atoms...")
             pdb.findMissingAtoms()
@@ -124,6 +135,11 @@ class MmRun(MDRun):
         xml_reporter = app.CheckpointReporter(xml_file, nchk, writeState=True)
         reporters = [xml_reporter, log_reporter, stderr_reporter]
         return reporters
+
+    def save_state(self, simulation, prefix):
+        """Save OpenMM simulation state XML to ``<rundir>/<prefix>.xml``."""
+        out_xml = self.rundir / f"{prefix}.xml"
+        simulation.saveState(str(out_xml))
 
     @memprofit(level=logging.INFO)
     @timeit(level=logging.INFO, unit='auto')
@@ -217,21 +233,23 @@ class MmRun(MDRun):
  
     @memprofit(level=logging.INFO)
     @timeit(level=logging.INFO, unit='auto')
-    def extend(self, simulation, curr_prefix, next_prefix, until_time=1000, nsteps=None, **kwargs):
+    def extend(self, simulation, curr_prefix, next_prefix, until_time: Any = 1000, nsteps=None, **kwargs):
         """Extend production MD simulation"""
         logger.info("Extending run...")
         in_xml = os.path.join(self.rundir, f"{curr_prefix}.xml")
         simulation.loadState(in_xml)
         state = simulation.context.getState()
         curr_time = state.getTime()
-        if not nsteps:
+        if nsteps is None:
             dt = simulation.integrator.getStepSize()
-            logger.info(f"Current time: %s", curr_time)
-            logger.info(f"Extend until: %s", until_time)
-            nsteps = int((until_time - curr_time) / dt)
+            if not unit.is_quantity(until_time):
+                until_time = until_time * unit.picoseconds
+            logger.info("Current time: %s", curr_time)
+            logger.info("Extend until: %s", until_time)
+            nsteps = int(round((until_time - curr_time) / dt))
             if nsteps <= 0:
                 logger.warning("Current simulation is longer than UNTIL_TIME, exiting!")
-                sys.exit(0) 
+                sys.exit(0)
         logger.info(f"Number of steps left: %s", nsteps)
         simulation.step(nsteps)
         out_xml = self.rundir / f"{next_prefix}.xml"
@@ -244,46 +262,79 @@ class MmRun(MDRun):
 
 class MmReporter(object):
     """Most of this code is adapted from https://github.com/sef43/openmm-mdanalysis-reporter.
-    MDAReporter outputs a series of frames from a Simulation to any file format supported by MDAnalysis.
-    To use it, create a MDAReporter, then add it to the Simulation's list of reporters.
+    MmReporter outputs a series of frames from a Simulation to any file format supported by MDAnalysis.
+    To use it, create an MmReporter, then add it to the Simulation's list of reporters.
     """
     def __init__(
         self,
         file,
         reportInterval,
         enforcePeriodicBox=None,
-        selection: str = None,
-        writer_kwargs: dict = None
+        selection: Optional[str] = None,
+        writer_kwargs: Optional[dict[str, Any]] = None,
+        flush: bool = True,
     ):
-        """Create a MDAReporter.
+        """Create an MmReporter.
         Parameters
         ----------
-        file : string
+        file : str or Path
             The file to write to
         reportInterval : int
             The interval (in time steps) at which to write frames
-        enforcePeriodicBox: bool
+        enforcePeriodicBox : bool, optional
             Specifies whether particle positions should be translated so the center of every molecule
-            lies in the same periodic box.  If None (the default), it will automatically decide whether
-            to translate molecules based on whether the system being simulated uses periodic boundary
-            conditions.
-        selection : str
+            lies in the same periodic box. If None (the default), OpenMM decides automatically based
+            on whether the system uses periodic boundary conditions.
+        selection : str, optional
             MDAnalysis selection string (https://docs.mdanalysis.org/stable/documentation_pages/selections.html)
-            which will be passed to MDAnalysis.Universe.select_atoms. If None (the default), all atoms will we selected.
-        writer_kwargs : dict
+            passed to MDAnalysis.Universe.select_atoms. If None (the default), all atoms are selected.
+        writer_kwargs : dict, optional
             Additional keyword arguments to pass to the MDAnalysis.Writer object.
-            
+        flush : bool, optional
+            If True (default), flush writer buffers (including C stdio buffers for XDR writers)
+            after each reported frame so trajectories are readable mid-run and survive job kills.
         """
-        self._reportInterval = reportInterval
+        self._reportInterval = int(reportInterval)
         self._enforcePeriodicBox = enforcePeriodicBox
-        self._filename = file
+        self._filename = str(file)
+        _, ext = get_ext(self._filename)
+        self._ext = ext.lower()
+        self._save_velocities = self._ext == "trr"
+        self._flush = flush
         self._topology = None
         self._nextModel = 0
         self._mdaUniverse = None
         self._mdaWriter = None
         self._selection = selection
         self._atomGroup = None
-        self._writer_kwargs = writer_kwargs or {}
+        self._writer_kwargs = dict(writer_kwargs) if writer_kwargs else {}
+        self._libc = None
+
+    def _flush_writer(self):
+        """Flush writer buffers, including C stdio buffers used by XDR writers."""
+        if self._mdaWriter is None:
+            return
+        flush_fn = getattr(self._mdaWriter, "flush", None)
+        if callable(flush_fn):
+            flush_fn()
+            return
+        # Some MDAnalysis writers expose a Python file handle via _file.
+        file_handle = getattr(self._mdaWriter, "_file", None)
+        handle_flush = getattr(file_handle, "flush", None)
+        if callable(handle_flush):
+            handle_flush()
+            return
+        # MDAnalysis TRRWriter/XTCWriter wrap C libmdaxdr (libc FILE*),
+        # which does not expose a Python flush() method.
+        try:
+            if self._libc is None:
+                libc = ctypes.CDLL(None)
+                libc.fflush.argtypes = [ctypes.c_void_p]
+                libc.fflush.restype = ctypes.c_int
+                self._libc = libc
+            self._libc.fflush(None)
+        except Exception:
+            pass
 
     def describeNextReport(self, simulation):
         """Get information about the next report this object will generate.
@@ -297,20 +348,22 @@ class MmReporter(object):
             A six element tuple. The first element is the number of steps
             until the next report. The next four elements specify whether
             that report will require positions, velocities, forces, and
-            energies respectively.  The final element specifies whether
+            energies respectively. The final element specifies whether
             positions should be wrapped to lie in a single periodic box.
         """
-        steps = self._reportInterval - simulation.currentStep%self._reportInterval
-        root, ext = get_ext(self._filename) 
-        if ext in ["trr"]:
-            positions, velocities, forces = True, True, True
-        else:
-            positions, velocities, forces = True, False, False
-        return steps, positions, velocities, forces, False, self._enforcePeriodicBox
+        steps = self._reportInterval - simulation.currentStep % self._reportInterval
+        return (
+            steps,
+            True,
+            self._save_velocities,
+            False,
+            False,
+            self._enforcePeriodicBox,
+        )
 
     def report(self, simulation, state):
         """Generate a report.
-        
+
         Parameters
         ----------
         simulation : Simulation
@@ -318,52 +371,98 @@ class MmReporter(object):
         state : State
             The current state of the simulation
         """
-        if self._nextModel == 0:
+        if self._mdaUniverse is None:
             self._topology = simulation.topology
-            dt = simulation.integrator.getStepSize() * self._reportInterval # Time between frames in ps
+            dt = (
+                simulation.integrator.getStepSize() * self._reportInterval
+            ).value_in_unit(unit.picosecond)
+            n_atoms = simulation.topology.getNumAtoms()
+            coords = np.zeros((1, n_atoms, 3), dtype=np.float32)
+            vels = (
+                np.zeros((1, n_atoms, 3), dtype=np.float32)
+                if self._save_velocities
+                else None
+            )
+            # Use MemoryReader instead of format='OPENMMSIMULATION' so the Universe
+            # does not hold a strong reference back to `simulation`, which would
+            # create a reference cycle preventing __del__ from closing the writer.
             self._mdaUniverse = mda.Universe(
                 simulation.topology,
-                simulation,
-                topology_format='OPENMMTOPOLOGY',
-                format='OPENMMSIMULATION',
-                dt=dt
+                coords,
+                topology_format="OPENMMTOPOLOGY",
+                format=MemoryReader,
+                velocities=vels,
+                dt=dt,
             )
             if self._selection is not None:
                 self._atomGroup = self._mdaUniverse.select_atoms(self._selection)
             else:
                 self._atomGroup = self._mdaUniverse.atoms
+            assert self._atomGroup is not None
             self._mdaWriter = mda.Writer(
                 self._filename,
                 n_atoms=len(self._atomGroup),
-                **self._writer_kwargs
+                **self._writer_kwargs,
             )
-            self._nextModel += 1
-        # update the positions and velocities if present, convert from OpenMM nm to MDAnalysis angstroms
+
+        atoms = self._mdaUniverse.atoms
+        assert atoms is not None
+        assert self._mdaWriter is not None
+
+        # Update positions (OpenMM nm -> MDAnalysis Angstroms)
         positions = state.getPositions(asNumpy=True).value_in_unit(unit.angstrom)
-        self._mdaUniverse.atoms.positions = positions
-        save_velocities = self.describeNextReport(simulation)[2]
-        if save_velocities:
-            velocities = state.getVelocities(asNumpy=True).value_in_unit(unit.angstrom/unit.picosecond)
-            self._mdaUniverse.atoms.velocities = velocities
-        # update box vectors
-        boxVectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(unit.angstrom)
-        box_dimensions = triclinic_box(*boxVectors)
-        box_dimensions[3:] = _sanitize_box_angles(box_dimensions[3:])
-        self._mdaUniverse.dimensions = box_dimensions
-        # Set simulation time on the universe's trajectory timestep
-        sim_time = state.getTime().value_in_unit(unit.picosecond)
-        # Update the universe's timestep attributes
-        # Also set timestep dimensions explicitly
-        self._mdaUniverse.trajectory.ts.time = sim_time
-        self._mdaUniverse.trajectory.ts.frame = self._nextModel - 1
-        self._mdaUniverse.trajectory.ts.dimensions = box_dimensions
-        # write to the trajectory file with box dimensions
+        atoms.positions = positions
+
+        # Update velocities when writing formats that store them (nm/ps -> A/ps)
+        if self._save_velocities:
+            velocities = state.getVelocities(asNumpy=True).value_in_unit(
+                unit.angstrom / unit.picosecond
+            )
+            atoms.velocities = velocities
+
+        # Update box vectors for periodic systems (preserve valid obtuse triclinic angles)
+        ts = self._mdaUniverse.trajectory.ts
+        if simulation.system.usesPeriodicBoundaryConditions():
+            box_vectors = state.getPeriodicBoxVectors(asNumpy=True).value_in_unit(
+                unit.angstrom
+            )
+            box_dimensions = triclinic_box(*box_vectors)
+            self._mdaUniverse.dimensions = box_dimensions
+            ts.dimensions = box_dimensions
+        else:
+            ts.dimensions = None
+
+        # Set timestep metadata
+        ts.time = state.getTime().value_in_unit(unit.picosecond)
+        ts.frame = self._nextModel
+        ts.data["step"] = simulation.currentStep
+
+        # Write frame to trajectory file
         self._mdaWriter.write(self._atomGroup)
+        if self._flush:
+            self._flush_writer()
         self._nextModel += 1
 
+    def close(self):
+        """Close the underlying trajectory writer cleanly."""
+        if self._mdaWriter is not None:
+            try:
+                self._mdaWriter.close()
+            finally:
+                self._mdaWriter = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
     def __del__(self):
-        if self._mdaWriter:
-            self._mdaWriter.close()
+        try:
+            self.close()
+        except Exception:
+            pass
 
 
 ############################################################################################# 
@@ -384,7 +483,8 @@ def convert_trajectories(topology, trajectories, out_topology, out_trajectory, r
     - step: int, step interval for saving frames
     - fit: bool, whether to fit the trajectory to the reference structure
     """
-    tmp_traj = Path(out_trajectory).parent / ('temp_traj' + out_trajectory.suffix)
+    out_trajectory = Path(out_trajectory)
+    tmp_traj = out_trajectory.parent / ('temp_traj' + out_trajectory.suffix)
     logger.info(f'Converting trajectory with selection: {selection}')
     _trjconv_selection(trajectories, topology, tmp_traj, out_topology, 
         selection=selection, start=start, stop=stop, step=step)
@@ -398,30 +498,111 @@ def convert_trajectories(topology, trajectories, out_topology, out_trajectory, r
         os.rename(tmp_traj, out_trajectory)
 
 
+def _first_valid_time(input_top, traj_path):
+    """Return the timestamp (ps) of the first readable frame in a trajectory, or None."""
+    try:
+        u = mda.Universe(str(input_top), str(traj_path))
+        for ts in u.trajectory:
+            return float(ts.time)
+    except Exception as exc:
+        logger.warning("Could not read first frame from %s: %s", traj_path, exc)
+    return None
+
+
 def _trjconv_selection(input_traj, input_top, output_traj, output_top, selection="name CA", start=None, stop=None, step=1):
     # Load topology separately to get dimensions
-    top_u = mda.Universe(input_top)
-    top_dims = top_u.dimensions
+    top_u = mda.Universe(str(input_top))
     selected_atoms = top_u.select_atoms(selection)
-    selected_atoms.write(output_top)
-    # Load trajectory
-    u = mda.Universe(input_top, input_traj)
-    selected_atoms = u.select_atoms(selection)
+    selected_atoms.write(str(output_top))
     n_atoms = selected_atoms.n_atoms
+
+    traj_list = (
+        [input_traj]
+        if isinstance(input_traj, (str, os.PathLike))
+        else list(input_traj)
+    )
+    step = 1 if step is None else int(step)
+    start_idx = 0 if start is None else int(start)
+    stop_idx = None if stop is None else int(stop)
+
+    # Pre-scan start times so overlapping post-checkpoint frames from an aborted
+    # run are trimmed at the start of the next continuation file (like gmx trjcat).
+    start_times = [_first_valid_time(input_top, p) for p in traj_list]
+    time_tol = 1e-5  # ps tolerance for float32 timestamps in TRR/XTC
+
+    global_idx = 0
+    written = 0
     with mda.Writer(str(output_traj), n_atoms=n_atoms) as writer:
-        for ts in u.trajectory[start:stop:step]:
-            writer.write(selected_atoms)
-            if ts.frame % 1000 == 0:
-                frame = ts.frame
-                time_ns = ts.time / 1000
-                logger.info(f"Current frame: %s at %s ns", frame, time_ns)
-    logger.info("Saved selection '%s' to %s and topology to %s", selection, output_traj, output_top)
+        for i, traj_path in enumerate(traj_list):
+            curr_start = start_times[i]
+            if curr_start is None:
+                logger.warning("Skipping unreadable or empty trajectory: %s", traj_path)
+                continue
+
+            cutoff_time = None
+            for next_start in start_times[i + 1:]:
+                if next_start is not None:
+                    if next_start > curr_start + time_tol:
+                        cutoff_time = next_start - time_tol
+                    break
+
+            u = mda.Universe(str(input_top), str(traj_path))
+            ag = u.select_atoms(selection)
+            expected_len = len(u.trajectory)
+            read_count = 0
+            stopped_early = False
+            try:
+                for ts in u.trajectory:
+                    read_count += 1
+                    if cutoff_time is not None and ts.time >= cutoff_time:
+                        logger.info(
+                            "Trimming %s at t=%.4f ps (overlap with continuation starting at %.4f ps)",
+                            traj_path,
+                            ts.time,
+                            cutoff_time + time_tol,
+                        )
+                        stopped_early = True
+                        break
+                    if stop_idx is not None and global_idx >= stop_idx:
+                        stopped_early = True
+                        break
+                    if global_idx >= start_idx and (global_idx - start_idx) % step == 0:
+                        writer.write(ag)
+                        written += 1
+                        if global_idx % 1000 == 0:
+                            logger.info("Current frame: %s at %s ns", global_idx, ts.time / 1000)
+                    global_idx += 1
+            except (EOFError, OSError) as exc:
+                logger.warning(
+                    "Trajectory %s ended prematurely after %d frame(s) (%s); continuing with remaining files.",
+                    traj_path,
+                    read_count,
+                    exc,
+                )
+            else:
+                if not stopped_early and read_count < expected_len:
+                    logger.warning(
+                        "Trajectory %s appears truncated (%d/%d readable frames); kept valid frames.",
+                        traj_path,
+                        read_count,
+                        expected_len,
+                    )
+
+            if stop_idx is not None and global_idx >= stop_idx:
+                break
+
+    logger.info(
+        "Saved %d frames (selection '%s') to %s and topology to %s",
+        written,
+        selection,
+        output_traj,
+        output_top,
+    )
 
 
 def _trjconv_fit(input_traj, input_top, output_traj, ref_top=None, selection='name CA', transform_vels=False):
     logger.info("Loading the universe...")
     u = mda.Universe(input_top, input_traj)
-    protein = u.select_atoms('protein')
     ag = u.select_atoms(selection)
     if not ref_top:
         ref_top = input_top
@@ -448,22 +629,23 @@ def _trjconv_fit(input_traj, input_top, output_traj, ref_top=None, selection='na
     if ref_dims is None or not np.all(np.isfinite(np.asarray(ref_dims, dtype=float)[:3])) or np.any(np.asarray(ref_dims, dtype=float)[:3] <= 0):
         logger.warning('Reference universe has no valid box dimensions; PBC-dependent transforms may be incorrect.')
         ref_dims = None
-    workflow = [
-            # nojump.NoJump(protein),
-            # center_in_box(protein, center='geometry', wrap=False),
-            fit_rot_trans(ag, ref_ag),
-    ]
-    u.trajectory.add_transformations(*workflow)
+    ref_pos = ref_ag.positions.copy()
+    ref_mean = ref_pos.mean(axis=0)
     logger.info("Converting/Writing Trajectory...")
     with mda.Writer(str(output_traj), ag.n_atoms) as W:
-        for ts in u.trajectory:   
+        for ts in u.trajectory:
             # Some trajectories (or some readers) don't carry unit cell info.
-            # If so, we copy it from the reference so PBC-aware transforms work.
+            # If so, copy it from the reference before writing.
             if (not _has_valid_box(ts)) and ref_dims is not None:
                 ts.dimensions = ref_dims
-            if transform_vels:
-                transformed_vels = _tranform_velocities(ts.velocities, ts.positions, ref_ag.positions)
-                ag.velocities = transformed_vels
+            # Compute Kabsch rotation on the unaligned coordinates so both
+            # positions and velocities receive the exact same rotation.
+            mob_pos = ag.positions
+            mob_mean = mob_pos.mean(axis=0)
+            R = _kabsch_rotation(mob_pos, ref_pos)
+            ag.positions = (mob_pos - mob_mean) @ R.T + ref_mean
+            if transform_vels and ts.has_velocities:
+                ag.velocities = ag.velocities @ R.T
             W.write(ag)
             if ts.frame % 1000 == 0:
                 frame = ts.frame
@@ -474,14 +656,14 @@ def _trjconv_fit(input_traj, input_top, output_traj, ref_top=None, selection='na
 
 def _tranform_velocities(vels, poss, ref_poss):
     R = _kabsch_rotation(poss, ref_poss)
-    vels_aligned = vels @ R
+    vels_aligned = vels @ R.T
     return vels_aligned
-    
+
 
 def _kabsch_rotation(P, Q):
     """
-    Return the 3x3 rotation matrix R that best aligns P onto Q (both Nx3),
-    after removing centroids (i.e., pure rotation via Kabsch).
+    Return the 3x3 rotation matrix R that aligns P onto Q (both Nx3) after
+    removing centroids: (P - P.mean(0)) @ R.T ~= (Q - Q.mean(0)).
     """
     # subtract centroids
     Pc = P - P.mean(axis=0)
@@ -550,8 +732,9 @@ def get_platform_info(platform=None):
             # Some platforms expose names that don't have defaults.
             continue
     # Optional extra: record CUDA runtime version when available.
-    if info['platform'] == 'CUDA' and hasattr(mm.version, 'cuda'):
-        info['properties'].setdefault('cuda_version', mm.version.cuda)
+    cuda_version = getattr(mm.version, 'cuda', None)
+    if info['platform'] == 'CUDA' and cuda_version is not None:
+        info['properties'].setdefault('cuda_version', cuda_version)
     # Get OpenMM version
     info['openmm_version'] = mm.version.full_version
     # Log the information

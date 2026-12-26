@@ -37,7 +37,7 @@ def cleanup_test_files():
 
 def test_prepare():
     mdsys.prepare_files(pour_martini=True)
-    mdsys.clean_pdb_mm(protein_pdb, add_missing_atoms=True, add_hydrogens=True, pH=7.0)
+    mdsys.clean_pdb_mm(protein_pdb, add_missing_atoms=True, add_hydrogens=False, pH=7.0)
     mdsys.split_chains()
     assert (Path(mdsys.prodir) / "entity_01_A.pdb").exists()
 

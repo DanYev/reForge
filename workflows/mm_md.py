@@ -64,7 +64,7 @@ def setup_aa(sysdir, sysname):
     logger.info("Generating topology...")
     system = forcefield.createSystem(
         model.topology,
-        nonbondedMethod=app.PME,
+        nonbondedMethod=app.PME,  # type: ignore[arg-type]
         nonbondedCutoff=1.0 * unit.nanometer,
         constraints=app.HBonds,
         removeCMMotion=False,     # important for strict NVE
@@ -143,7 +143,10 @@ def md_nve(sysdir, sysname, runname, nsteps=None):
     simulation.reporters.extend(reporters)
     nsteps = int(TOTAL_TIME / TSTEP) if nsteps is None else nsteps
     logger.info(f"Runnning MD for {nsteps} steps")
-    simulation.step(nsteps)  
+    try:
+        simulation.step(nsteps)
+    finally:
+        _close_reporters(reporters)
     logger.info("Done!")
 
 
@@ -188,13 +191,17 @@ def md_npt(sysdir, sysname, runname, nsteps=None):
     simulation.integrator.setStepSize(TSTEP)
     logger.info(f'Saving reference PDB with selection: {OUT_SELECTION}')
     mda.Universe(mdsys.syspdb).select_atoms(OUT_SELECTION).write(mdrun.rundir / "md.pdb")
+    _close_reporters(reporters)
     simulation.reporters = []  # clear existing reporters
     reporters = _get_reporters(mdrun, append=False, prefix='md')
     simulation.reporters.extend(reporters)
     nsteps = int(TOTAL_TIME / TSTEP) if nsteps is None else nsteps
     logger.info(f"Runnning MD for {nsteps} steps")
-    simulation.step(nsteps)
-    simulation.saveState(str(mdrun.rundir / "md.xml"))
+    try:
+        simulation.step(nsteps)
+        simulation.saveState(str(mdrun.rundir / "md.xml"))
+    finally:
+        _close_reporters(reporters)
     logger.info("Done!")
 
     
@@ -218,18 +225,24 @@ def extend(sysdir, sysname, runname, until_time=None):
     reporters = _get_reporters(mdrun, append=False, prefix=next_prefix)
     simulation.reporters.extend(reporters)
     until_time = 1.2*TOTAL_TIME if until_time is None else until_time * unit.picoseconds
-    mdrun.extend(simulation, curr_prefix=curr_prefix, next_prefix=next_prefix, until_time=until_time)
+    try:
+        mdrun.extend(simulation, curr_prefix=curr_prefix, next_prefix=next_prefix, until_time=until_time)
+    finally:
+        _close_reporters(reporters)
 
 
-def trjconv(sysdir, sysname, runname, trjext='xtc'):
+def trjconv(sysdir, sysname, runname, trjext=TRJEXT):
     system = MDSystem(sysdir, sysname)
     mdrun = MDRun(sysdir, sysname, runname)
     logger.info(f"WDIR: %s", mdrun.rundir)
     # INPUT
     top = mdrun.rundir / "md.pdb"
     # top = mdrun.syspdb  # use original topology if needed
-    traj = mdrun.rundir / f"md.{TRJEXT}"
-    ext_trajs = sorted([f for f in mdrun.rundir.glob(f"md_*.{trjext}")])
+    traj = mdrun.rundir / f"md.{trjext}"
+    ext_trajs = sorted(
+        [f for f in mdrun.rundir.glob(f"md_*.{trjext}") if f.stem.split("md_")[-1].isdigit()],
+        key=lambda f: int(f.stem.split("md_")[-1]),
+    )
     trajs = [traj] + ext_trajs
     logger.info(f'Input trajectory files: {trajs}')
     # CONVERT
@@ -238,6 +251,13 @@ def trjconv(sysdir, sysname, runname, trjext='xtc'):
     logger.info(f'Converting trajectory with selection: {SELECTION}')
     convert_trajectories(top, trajs, out_top, out_traj, selection=SELECTION, step=10)
     logger.info("Done!")
+
+
+def _close_reporters(reporters):
+    for reporter in reporters:
+        close_fn = getattr(reporter, "close", None)
+        if callable(close_fn):
+            close_fn()
 
 
 def _get_reporters(mdrun, append=False, prefix="md"):
@@ -257,14 +277,18 @@ def _get_reporters(mdrun, append=False, prefix="md"):
 
 
 def _get_run_prefix(mdrun):
-    existing_md = list(mdrun.rundir.glob(f"md*.{TRJEXT}")) 
-    nums = [int(f.stem.split('md_')[-1]) for f in existing_md if 'md_' in f.stem]
+    existing_md = list(mdrun.rundir.glob(f"md*.{TRJEXT}"))
+    nums = [
+        int(f.stem.split("md_")[-1])
+        for f in existing_md
+        if f.stem.startswith("md_") and f.stem.split("md_")[-1].isdigit()
+    ]
     if not nums:
         curr_prefix = "md"
-        return curr_prefix, f"{curr_prefix}_1"
+        return curr_prefix, "md_1"
     max_num = max(nums)
     curr_prefix = f"md_{max_num}"
-    return curr_prefix, f"{curr_prefix}_{max_num+1}"
+    return curr_prefix, f"md_{max_num + 1}"
 
 
 if __name__ == "__main__":

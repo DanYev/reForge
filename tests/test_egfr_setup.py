@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 import shutil
 import sys
+import time
 from reforge.mdsystem.gmxmd import GmxSystem, GmxRun
 
 # Add the project root to Python path to find workflows
@@ -19,13 +20,25 @@ mdrun = GmxRun(sysdir, sysname, runname)
 pdb_name = egfr_pipe.INPDB
 in_pdb = Path("workflows").resolve() / "structures" / pdb_name
 
+
+def _safe_rmtree(path):
+    if not path.exists():
+        return
+    for _ in range(3):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            time.sleep(0.2)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def cleanup_test_files():
     """Setup and cleanup test files"""
-    if mdsys.root.exists():
-        shutil.rmtree(mdsys.root)
+    _safe_rmtree(mdsys.root)
     yield mdsys  # This runs the tests
-    shutil.rmtree(mdsys.root) # Cleanup - only runs if tests complete successfully
+    _safe_rmtree(mdsys.root) # Cleanup - only runs if tests complete successfully
 
 def test_setup():
     mdsys.prepare_files() 

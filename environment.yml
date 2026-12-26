@@ -4,19 +4,26 @@ channels:
 dependencies:
   - python>=3.13
   - cython
-  - cupy
-  - matplotlib
-  - memory_profiler
+    
+  # --- Core MD / chemistry ---
+  - openmm>=8.3.1
+  - openmmforcefields
+  - openff-toolkit
+  - openff-interchange
+  - rdkit
   - mdanalysis
   - mdtraj
-  - numpy 
-  - openmm>=8.3.1
-  - selenium
-  - setuptools
-  - scikit-learn
-  - packaging
-  - pandas
   - pdbfixer
-  - pytest
   - vermouth
-  - webdriver-manager
+  
+  # --- Numerics / analysis / plotting ---
+  - numpy
+  - cupy
+  - matplotlib        
+  - scikit-learn      
+ 
+
+  - memory_profiler
+  - setuptools
+  - packaging
+  - pytest

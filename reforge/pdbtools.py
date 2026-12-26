@@ -81,7 +81,11 @@ class Atom:
     def from_pdb_line(cls, line):
         """Parse a PDB line and return an Atom instance."""
         record = line[0:6].strip()
-        atid = line[6:11]
+        atid_str = line[6:11].strip()
+        try:
+            atid = int(atid_str)
+        except ValueError:
+            atid = atid_str
         name = line[12:16].strip()
         alt_loc = line[16].strip()
         resname = line[17:20].strip()
@@ -405,7 +409,13 @@ class AtomList(list):
     def sort(self, key=None, reverse=False):
         """Sort the AtomList in place."""
         if key is None:
-            key = lambda atom: (sort_uld(atom.chid), atom.resid, atom.icode, atom.atid)
+            key = lambda atom: (
+                sort_uld(atom.chid),
+                atom.resid,
+                atom.icode,
+                isinstance(atom.atid, str),
+                atom.atid,
+            )
         super().sort(key=key, reverse=reverse)
 
     def mask(self, mask_vals, mode="name"):
