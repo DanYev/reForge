@@ -242,7 +242,7 @@ class MmRun(MDRun):
                 until_time = until_time * unit.picoseconds
             logger.info("Current time: %s", curr_time)
             logger.info("Extend until: %s", until_time)
-            nsteps = int((until_time - curr_time) / dt)
+            nsteps = int(round((until_time - curr_time) / dt))
             if nsteps <= 0:
                 logger.warning("Current simulation is longer than UNTIL_TIME, exiting!")
                 sys.exit(0)
@@ -487,24 +487,106 @@ def convert_trajectories(topology, trajectories, out_topology, out_trajectory, r
         os.rename(tmp_traj, out_trajectory)
 
 
+def _first_valid_time(input_top, traj_path):
+    """Return the timestamp (ps) of the first readable frame in a trajectory, or None."""
+    try:
+        u = mda.Universe(str(input_top), str(traj_path))
+        for ts in u.trajectory:
+            return float(ts.time)
+    except Exception as exc:
+        logger.warning("Could not read first frame from %s: %s", traj_path, exc)
+    return None
+
+
 def _trjconv_selection(input_traj, input_top, output_traj, output_top, selection="name CA", start=None, stop=None, step=1):
     # Load topology separately to get dimensions
-    top_u = mda.Universe(input_top)
-    top_dims = top_u.dimensions
+    top_u = mda.Universe(str(input_top))
     selected_atoms = top_u.select_atoms(selection)
-    selected_atoms.write(output_top)
-    # Load trajectory
-    u = mda.Universe(input_top, input_traj)
-    selected_atoms = u.select_atoms(selection)
+    selected_atoms.write(str(output_top))
     n_atoms = selected_atoms.n_atoms
+
+    traj_list = (
+        [input_traj]
+        if isinstance(input_traj, (str, os.PathLike))
+        else list(input_traj)
+    )
+    step = 1 if step is None else int(step)
+    start_idx = 0 if start is None else int(start)
+    stop_idx = None if stop is None else int(stop)
+
+    # Pre-scan start times so overlapping post-checkpoint frames from an aborted
+    # run are trimmed at the start of the next continuation file (like gmx trjcat).
+    start_times = [_first_valid_time(input_top, p) for p in traj_list]
+    time_tol = 1e-5  # ps tolerance for float32 timestamps in TRR/XTC
+
+    global_idx = 0
+    written = 0
     with mda.Writer(str(output_traj), n_atoms=n_atoms) as writer:
-        for ts in u.trajectory[start:stop:step]:
-            writer.write(selected_atoms)
-            if ts.frame % 1000 == 0:
-                frame = ts.frame
-                time_ns = ts.time / 1000
-                logger.info(f"Current frame: %s at %s ns", frame, time_ns)
-    logger.info("Saved selection '%s' to %s and topology to %s", selection, output_traj, output_top)
+        for i, traj_path in enumerate(traj_list):
+            curr_start = start_times[i]
+            if curr_start is None:
+                logger.warning("Skipping unreadable or empty trajectory: %s", traj_path)
+                continue
+
+            cutoff_time = None
+            for next_start in start_times[i + 1:]:
+                if next_start is not None:
+                    if next_start > curr_start + time_tol:
+                        cutoff_time = next_start - time_tol
+                    break
+
+            u = mda.Universe(str(input_top), str(traj_path))
+            ag = u.select_atoms(selection)
+            expected_len = len(u.trajectory)
+            read_count = 0
+            stopped_early = False
+            try:
+                for ts in u.trajectory:
+                    read_count += 1
+                    if cutoff_time is not None and ts.time >= cutoff_time:
+                        logger.info(
+                            "Trimming %s at t=%.4f ps (overlap with continuation starting at %.4f ps)",
+                            traj_path,
+                            ts.time,
+                            cutoff_time + time_tol,
+                        )
+                        stopped_early = True
+                        break
+                    if stop_idx is not None and global_idx >= stop_idx:
+                        stopped_early = True
+                        break
+                    if global_idx >= start_idx and (global_idx - start_idx) % step == 0:
+                        writer.write(ag)
+                        written += 1
+                        if global_idx % 1000 == 0:
+                            logger.info("Current frame: %s at %s ns", global_idx, ts.time / 1000)
+                    global_idx += 1
+            except (EOFError, OSError) as exc:
+                logger.warning(
+                    "Trajectory %s ended prematurely after %d frame(s) (%s); continuing with remaining files.",
+                    traj_path,
+                    read_count,
+                    exc,
+                )
+            else:
+                if not stopped_early and read_count < expected_len:
+                    logger.warning(
+                        "Trajectory %s appears truncated (%d/%d readable frames); kept valid frames.",
+                        traj_path,
+                        read_count,
+                        expected_len,
+                    )
+
+            if stop_idx is not None and global_idx >= stop_idx:
+                break
+
+    logger.info(
+        "Saved %d frames (selection '%s') to %s and topology to %s",
+        written,
+        selection,
+        output_traj,
+        output_top,
+    )
 
 
 def _trjconv_fit(input_traj, input_top, output_traj, ref_top=None, selection='name CA', transform_vels=False):
