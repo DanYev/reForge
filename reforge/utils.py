@@ -24,9 +24,10 @@ import warnings
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
-from typing import Callable, Optional, TypeVar, Union
+from typing import Any, Callable, Optional, TypeVar, Union, cast, overload
 
 logger = logging.getLogger(__name__)
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 def get_logger(name="reforge", level=logging.INFO):
@@ -42,7 +43,15 @@ def get_logger(name="reforge", level=logging.INFO):
     return logger
 
 
-def timeit(*args, **kwargs):
+@overload
+def timeit(func: F, /) -> F: ...
+
+
+@overload
+def timeit(level: int = ..., unit: str = ...) -> Callable[[F], F]: ...
+
+
+def timeit(*args: Any, **kwargs: Any) -> Any:
     """Backwards-compatible timeit decorator"""
     # If called with no args, it's being used as @timeit
     if len(args) == 0:
@@ -57,7 +66,7 @@ def timeit(*args, **kwargs):
     return _timeit(*args, **kwargs)
 
 
-def _timeit(level=logging.DEBUG, unit='s'):
+def _timeit(level: int = logging.DEBUG, unit: str = 's') -> Callable[[F], F]:
     """Decorator to measure and log execution time of a function, with adjustable log level and time unit.
     
     Args:
@@ -68,9 +77,9 @@ def _timeit(level=logging.DEBUG, unit='s'):
             - 'm': minutes
             - 'auto': automatically choose best unit
     """
-    def decorator(func):
+    def decorator(func: F) -> F:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
             start_time = time.perf_counter()
             result = func(*args, **kwargs)
             end_time = time.perf_counter()
@@ -94,11 +103,19 @@ def _timeit(level=logging.DEBUG, unit='s'):
                 unit_str,
             )
             return result
-        return wrapper
+        return cast(F, wrapper)
     return decorator
 
 
-def memprofit(*args, **kwargs):
+@overload
+def memprofit(func: F, /) -> F: ...
+
+
+@overload
+def memprofit(level: int = ...) -> Callable[[F], F]: ...
+
+
+def memprofit(*args: Any, **kwargs: Any) -> Any:
     """Backwards-compatible memory profiling decorator"""
     # If called with no args, it's being used as @memprofit
     if len(args) == 0:
@@ -116,11 +133,11 @@ def memprofit(*args, **kwargs):
     return _memprofit(*args, **kwargs)
 
 
-def _memprofit(level=logging.DEBUG):
+def _memprofit(level: int = logging.DEBUG) -> Callable[[F], F]:
     """Decorator to profile and log the memory usage of a function."""
-    def decorator(func):
+    def decorator(func: F) -> F:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
             tracemalloc.start()  # Start memory tracking
             result = func(*args, **kwargs)  # Execute the function
             current, peak = tracemalloc.get_traced_memory()  # Get memory usage
@@ -134,7 +151,7 @@ def _memprofit(level=logging.DEBUG):
             )
             tracemalloc.stop()  # Stop memory tracking
             return result
-        return wrapper
+        return cast(F, wrapper)
     return decorator
 
 
