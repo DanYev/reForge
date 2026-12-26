@@ -325,6 +325,9 @@ class GmxRun(MDRun):
         kwargs.setdefault("ntomp", "8")
         kwargs.setdefault("pin", "on")
         kwargs.setdefault("pinstride", "1")
+        executable = cli.resolve_gmx_callable(kwargs.get("gmx_callable"))
+        if Path(executable).name != "gmx_mpi" and "ntmpi" not in kwargs and "nt" not in kwargs:
+            kwargs["ntmpi"] = "1"
         self.gmx('mdrun', **kwargs)
 
     def trjconv(self, clinput=None, **kwargs):
